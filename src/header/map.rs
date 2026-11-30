@@ -4126,6 +4126,7 @@ fn skip_duplicates_during_key_iteration() {
     assert_eq!(map.keys().count(), map.keys_len());
 }
 #[test]
+#[cfg_attr(miri, ignore = "brute-force collision search is too slow under Miri")]
 fn test_headermap_adaptive_hashing() {
     fn home_slot(name: &HeaderName, table_size: usize) -> usize {
         (hash_elem_using(&Danger::Green, name).0 as usize) & (table_size - 1)
