@@ -76,6 +76,15 @@ fn is_server_error() {
     assert!(!status_code(600).is_server_error());
 }
 
+#[test]
+fn is_invalid() {
+    assert!(status_code(600).is_invalid());
+    assert!(status_code(618).is_invalid());
+    assert!(status_code(999).is_invalid());
+
+    assert!(!status_code(599).is_invalid());
+}
+
 /// Helper method for readability
 fn status_code(status_code: u16) -> StatusCode {
     StatusCode::from_u16(status_code).unwrap()
