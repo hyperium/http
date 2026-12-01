@@ -269,6 +269,68 @@ pub struct MaxSizeReached {
     _priv: (),
 }
 
+/// A precomputed storage plan for building a `HeaderMap` with
+/// [`HeaderMap::try_from_plan`].
+///
+/// A plan is created for an exact number of name/value pairs (duplicates
+/// included). It sizes every internal buffer up front, so constructing the
+/// map from the plan never grows or reallocates, and it reports the number of
+/// bytes those buffers will request with [`allocation_bytes`].
+///
+/// The reported size covers the map's own storage only. It does not include
+/// the storage owned by the names and values themselves, allocator overhead,
+/// or any growth caused by mutating the map after it has been built.
+///
+/// Creating a plan does not allocate.
+///
+/// [`allocation_bytes`]: HeaderMapPlan::allocation_bytes
+///
+/// # Examples
+///
+/// ```
+/// # use http::header::{HeaderMap, HeaderMapPlan, HeaderName, HeaderValue};
+/// let fields = vec![
+///     (HeaderName::from_static("accept"), HeaderValue::from_static("*/*")),
+///     (HeaderName::from_static("x-trace"), HeaderValue::from_static("a")),
+///     (HeaderName::from_static("x-trace"), HeaderValue::from_static("b")),
+/// ];
+///
+/// let plan = HeaderMapPlan::for_values(fields.len()).unwrap();
+/// assert!(plan.allocation_bytes() > 0);
+///
+/// let map = HeaderMap::try_from_plan(plan, fields.into_iter().map(Ok)).unwrap();
+/// assert_eq!(map.len(), 3);
+/// assert_eq!(map.get_all("x-trace").iter().count(), 2);
+/// ```
+#[derive(Debug, Clone)]
+pub struct HeaderMapPlan {
+    values: usize,
+    raw: usize,
+    entries: usize,
+    extra: usize,
+    bytes: usize,
+}
+
+/// Error returned when a [`HeaderMapPlan`] cannot be created or a map cannot
+/// be built from one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HeaderMapPlanError {
+    /// The requested number of values exceeds the capacity of a `HeaderMap`,
+    /// or the planned storage size cannot be represented.
+    Capacity,
+    /// Allocating the planned storage failed.
+    Allocation,
+    /// The iterator did not yield exactly the planned number of values.
+    Count,
+    /// The iterator yielded an invalid name/value pair.
+    ///
+    /// This variant is never produced by this crate. It is provided so that
+    /// iterators which validate their input while yielding can report a
+    /// failure through [`HeaderMap::try_from_plan`].
+    InvalidField,
+}
+
 /// Tracks the value iterator state
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum Cursor {
@@ -506,6 +568,128 @@ impl HeaderMap {
     #[inline]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Builds a `HeaderMap` from exactly the number of fields described by
+    /// `plan`, without growing any internal buffer.
+    ///
+    /// The planned buffers are allocated fallibly before any field is read.
+    /// Names and values are moved into the map unchanged, and repeated names
+    /// are appended in iteration order, as with [`append`](Self::append).
+    ///
+    /// Because the buffers cannot be grown and rehashed while the map is being
+    /// built, the map uses the collision-resistant hasher from the start.
+    ///
+    /// The iterator's `size_hint` is not trusted. If an allocation fails, the
+    /// iterator yields an error, or it yields fewer or more items than
+    /// planned, an error is returned and all partially built storage is
+    /// dropped.
+    ///
+    /// The returned map is an ordinary `HeaderMap` and may grow if it is
+    /// mutated later.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use http::header::{HeaderMap, HeaderMapPlan, HeaderMapPlanError, HeaderName, HeaderValue};
+    /// let plan = HeaderMapPlan::for_values(1).unwrap();
+    /// let fields = std::iter::once(Ok((
+    ///     HeaderName::from_static("host"),
+    ///     HeaderValue::from_static("example.com"),
+    /// )));
+    /// let map = HeaderMap::try_from_plan(plan, fields).unwrap();
+    /// assert_eq!(map["host"], "example.com");
+    ///
+    /// // Too few fields for the plan.
+    /// let plan = HeaderMapPlan::for_values(2).unwrap();
+    /// let err = HeaderMap::try_from_plan(plan, std::iter::empty()).unwrap_err();
+    /// assert_eq!(err, HeaderMapPlanError::Count);
+    /// ```
+    pub fn try_from_plan<I>(plan: HeaderMapPlan, fields: I) -> Result<Self, HeaderMapPlanError>
+    where
+        I: IntoIterator<Item = Result<(HeaderName, HeaderValue), HeaderMapPlanError>>,
+    {
+        let mut fields = fields.into_iter();
+
+        let mut indices = plan_buffer(plan.raw)?;
+        let entries = plan_buffer(plan.entries)?;
+        let extra_values = plan_buffer(plan.extra)?;
+        indices.resize(plan.raw, Pos::none());
+
+        let cold = if plan.values == 0 {
+            None
+        } else {
+            Some(Box::new(Cold {
+                extra_values,
+                danger: Danger::Red(RandomState::new()),
+            }))
+        };
+
+        let mut map = HeaderMap {
+            indices: indices.into_boxed_slice(),
+            entries,
+            cold,
+        };
+
+        for _ in 0..plan.values {
+            let (key, value) = fields.next().ok_or(HeaderMapPlanError::Count)??;
+            map.append_planned(key, value)?;
+        }
+
+        if fields.next().is_some() {
+            return Err(HeaderMapPlanError::Count);
+        }
+
+        Ok(map)
+    }
+
+    /// Appends a value to a map built by `try_from_plan`, refusing to grow
+    /// any internal buffer.
+    fn append_planned(
+        &mut self,
+        key: HeaderName,
+        value: HeaderValue,
+    ) -> Result<(), HeaderMapPlanError> {
+        insert_phase_one!(
+            self,
+            key,
+            probe,
+            pos,
+            hash,
+            danger,
+            // Vacant
+            {
+                let _ = danger;
+                if self.entries.len() == self.entries.capacity() {
+                    return Err(HeaderMapPlanError::Capacity);
+                }
+                let index = self.entries.len();
+                self.try_insert_entry(hash, key, value)
+                    .map_err(|_| HeaderMapPlanError::Capacity)?;
+                self.indices[probe] = Pos::new(index, hash);
+            },
+            // Occupied
+            {
+                let (entries, cold) = (&mut self.entries, &mut self.cold);
+                let extra_values = match cold.as_mut() {
+                    Some(cold) => &mut cold.extra_values,
+                    None => return Err(HeaderMapPlanError::Capacity),
+                };
+                if extra_values.len() == extra_values.capacity() {
+                    return Err(HeaderMapPlanError::Capacity);
+                }
+                append_value(pos, &mut entries[pos], extra_values, value);
+            },
+            // Robinhood
+            {
+                if self.entries.len() == self.entries.capacity() {
+                    return Err(HeaderMapPlanError::Capacity);
+                }
+                self.try_insert_phase_two(key, value, hash, probe, danger)
+                    .map_err(|_| HeaderMapPlanError::Capacity)?;
+            }
+        );
+        Ok(())
     }
 }
 
@@ -3856,6 +4040,109 @@ impl fmt::Display for MaxSizeReached {
 
 impl std::error::Error for MaxSizeReached {}
 
+// ===== impl HeaderMapPlan =====
+
+impl HeaderMapPlan {
+    /// Plans storage for exactly `values` name/value pairs, counting every
+    /// repeated name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HeaderMapPlanError::Capacity`] if `values` exceeds the
+    /// maximum capacity of a `HeaderMap`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use http::header::HeaderMapPlan;
+    /// assert_eq!(HeaderMapPlan::for_values(0).unwrap().allocation_bytes(), 0);
+    /// assert_eq!(HeaderMapPlan::for_values(10).unwrap().values(), 10);
+    /// assert!(HeaderMapPlan::for_values(usize::MAX).is_err());
+    /// ```
+    pub fn for_values(values: usize) -> Result<HeaderMapPlan, HeaderMapPlanError> {
+        if values == 0 {
+            return Ok(HeaderMapPlan {
+                values: 0,
+                raw: 0,
+                entries: 0,
+                extra: 0,
+                bytes: 0,
+            });
+        }
+
+        let raw = to_raw_capacity(values)
+            .ok()
+            .and_then(usize::checked_next_power_of_two)
+            .filter(|&raw| raw <= MAX_SIZE)
+            .ok_or(HeaderMapPlanError::Capacity)?;
+        let entries = usable_capacity(raw);
+        // The first value of every name is stored in an entry; in the worst
+        // case all values share one name and the rest are extra values.
+        let extra = values - 1;
+
+        let bytes = raw
+            .checked_mul(mem::size_of::<Pos>())
+            .and_then(|n| {
+                n.checked_add(entries.checked_mul(mem::size_of::<Bucket<HeaderValue>>())?)
+            })
+            .and_then(|n| {
+                n.checked_add(extra.checked_mul(mem::size_of::<ExtraValue<HeaderValue>>())?)
+            })
+            .and_then(|n| n.checked_add(mem::size_of::<Cold<HeaderValue>>()))
+            .ok_or(HeaderMapPlanError::Capacity)?;
+
+        Ok(HeaderMapPlan {
+            values,
+            raw,
+            entries,
+            extra,
+            bytes,
+        })
+    }
+
+    /// Returns the number of name/value pairs this plan requires.
+    pub fn values(&self) -> usize {
+        self.values
+    }
+
+    /// Returns the number of bytes the map's internal storage will request
+    /// from the allocator when built from this plan.
+    pub fn allocation_bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// Allocates an empty buffer with exactly `capacity` slots, failing instead of
+/// aborting if the allocation cannot be satisfied.
+fn plan_buffer<T>(capacity: usize) -> Result<Vec<T>, HeaderMapPlanError> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(capacity)
+        .map_err(|_| HeaderMapPlanError::Allocation)?;
+    // `try_reserve_exact` may over-allocate. Reject that, both so that the
+    // planned size stays exact and so that converting `indices` into a boxed
+    // slice does not reallocate to shrink it.
+    if buffer.capacity() != capacity {
+        return Err(HeaderMapPlanError::Allocation);
+    }
+    Ok(buffer)
+}
+
+// ===== impl HeaderMapPlanError =====
+
+impl fmt::Display for HeaderMapPlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            HeaderMapPlanError::Capacity => "header map plan exceeds max capacity",
+            HeaderMapPlanError::Allocation => "header map plan allocation failed",
+            HeaderMapPlanError::Count => "header map plan field count mismatch",
+            HeaderMapPlanError::InvalidField => "invalid header map field",
+        })
+    }
+}
+
+impl std::error::Error for HeaderMapPlanError {}
+
 // ===== impl Utils =====
 
 impl<T> Default for Cold<T> {
@@ -4209,6 +4496,179 @@ fn skip_duplicates_during_key_iteration() {
     map.try_append("a", HeaderValue::from_static("b")).unwrap();
     assert_eq!(map.keys().count(), map.keys_len());
 }
+
+#[cfg(test)]
+fn plan_storage(map: &HeaderMap) -> (usize, usize, usize, *const Pos, *const (), *const ()) {
+    let (extra_cap, extra_ptr) = match map.cold.as_ref() {
+        Some(cold) => (
+            cold.extra_values.capacity(),
+            cold.extra_values.as_ptr() as *const (),
+        ),
+        None => (0, ptr::null()),
+    };
+    (
+        map.indices.len(),
+        map.entries.capacity(),
+        extra_cap,
+        map.indices.as_ptr(),
+        map.entries.as_ptr() as *const (),
+        extra_ptr,
+    )
+}
+
+#[test]
+fn plan_allocation_bytes_match_storage() {
+    for count in [0, 1, 2, 3, 6, 12, 100, 256] {
+        for unique in [false, true] {
+            let plan = HeaderMapPlan::for_values(count).unwrap();
+            let bytes = plan.allocation_bytes();
+            let fields = (0..count).map(|i| {
+                let name = if unique {
+                    HeaderName::from_bytes(format!("x-field-{}", i).as_bytes()).unwrap()
+                } else {
+                    HeaderName::from_static("x-field")
+                };
+                Ok((name, HeaderValue::from_static("value")))
+            });
+            let map = HeaderMap::try_from_plan(plan, fields).unwrap();
+            assert_eq!(map.len(), count);
+
+            let (indices, entries, extra, ..) = plan_storage(&map);
+            let cold = if map.cold.is_some() {
+                mem::size_of::<Cold<HeaderValue>>()
+            } else {
+                0
+            };
+            assert_eq!(
+                bytes,
+                indices * mem::size_of::<Pos>()
+                    + entries * mem::size_of::<Bucket<HeaderValue>>()
+                    + extra * mem::size_of::<ExtraValue<HeaderValue>>()
+                    + cold
+            );
+            if count == 0 {
+                assert!(map.cold.is_none());
+            } else {
+                assert!(map.danger().is_red());
+            }
+        }
+    }
+}
+
+#[test]
+fn plan_append_never_grows_buffers() {
+    for count in [1, 2, 3, 6, 12, 100, 256] {
+        for unique in [false, true] {
+            let mut map = HeaderMap::try_from_plan(
+                HeaderMapPlan::for_values(count).unwrap(),
+                (0..count).map(|i| {
+                    Ok((
+                        HeaderName::from_bytes(format!("x-field-{}", i).as_bytes()).unwrap(),
+                        HeaderValue::from_static("value"),
+                    ))
+                }),
+            )
+            .unwrap();
+            let before = plan_storage(&map);
+
+            // Empty the planned buffers in place, then refill them through the
+            // same insertion path, with different keys to exercise other
+            // probe sequences and duplicate chains.
+            map.entries.clear();
+            map.cold.as_mut().unwrap().extra_values.clear();
+            for pos in map.indices.iter_mut() {
+                *pos = Pos::none();
+            }
+            for i in 0..count {
+                let name = if unique {
+                    HeaderName::from_bytes(format!("x-other-{}", i).as_bytes()).unwrap()
+                } else {
+                    HeaderName::from_static("x-other")
+                };
+                map.append_planned(name, HeaderValue::from_static("v"))
+                    .unwrap();
+                assert_eq!(before, plan_storage(&map));
+                assert!(map.danger().is_red());
+            }
+            assert_eq!(map.len(), count);
+        }
+    }
+}
+
+#[test]
+fn plan_append_refuses_to_grow() {
+    let mut map = HeaderMap::try_from_plan(
+        HeaderMapPlan::for_values(1).unwrap(),
+        std::iter::once(Ok((
+            HeaderName::from_static("x-a"),
+            HeaderValue::from_static("1"),
+        ))),
+    )
+    .unwrap();
+    let before = plan_storage(&map);
+
+    // No room for an extra value.
+    assert_eq!(
+        map.append_planned(
+            HeaderName::from_static("x-a"),
+            HeaderValue::from_static("2")
+        ),
+        Err(HeaderMapPlanError::Capacity)
+    );
+    // No room for another entry.
+    assert_eq!(
+        map.append_planned(
+            HeaderName::from_static("x-b"),
+            HeaderValue::from_static("2")
+        ),
+        Err(HeaderMapPlanError::Capacity)
+    );
+    assert_eq!(before, plan_storage(&map));
+    assert_eq!(map.len(), 1);
+}
+
+#[test]
+fn plan_map_mutation_after_build() {
+    for count in [1, 2, 3, 6, 12] {
+        for duplicate in [false, true] {
+            let fields = (0..count).map(|i| {
+                let name = if i == 0 || (duplicate && i == count - 1) {
+                    super::IF_MATCH
+                } else {
+                    HeaderName::from_bytes(format!("x-field-{}", i).as_bytes()).unwrap()
+                };
+                Ok((name, HeaderValue::from_static("\"old\"")))
+            });
+            let mut map =
+                HeaderMap::try_from_plan(HeaderMapPlan::for_values(count).unwrap(), fields)
+                    .unwrap();
+            let before = plan_storage(&map);
+            let replaced = map.get_all(super::IF_MATCH).iter().count();
+
+            // Replacing a header in place reuses the existing storage.
+            assert!(map.remove(super::IF_MATCH).is_some());
+            map.insert(super::IF_MATCH, HeaderValue::from_static("\"new\""));
+            assert_eq!(map.get_all(super::IF_MATCH).iter().count(), 1);
+            assert_eq!(map[super::IF_MATCH], "\"new\"");
+            assert_eq!(before, plan_storage(&map));
+            assert!(map.danger().is_red());
+
+            // The map is an ordinary map and may still grow.
+            for i in 0..64 {
+                map.append(
+                    HeaderName::from_bytes(format!("x-grow-{}", i).as_bytes()).unwrap(),
+                    HeaderValue::from_static("v"),
+                );
+            }
+            assert_eq!(map.len(), count - replaced + 1 + 64);
+            assert_eq!(map[super::IF_MATCH], "\"new\"");
+            for i in 0..64 {
+                assert_eq!(map[format!("x-grow-{}", i).as_str()], "v");
+            }
+        }
+    }
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "brute-force collision search is too slow under Miri")]
 fn test_headermap_adaptive_hashing() {

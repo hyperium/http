@@ -1115,3 +1115,92 @@ fn retain_drop_panic_leaves_map_consistent() {
         assert_eq!(counts, [1, 1, 1, 1], "each value dropped exactly once");
     }
 }
+
+#[test]
+fn try_from_plan_preserves_duplicate_order() {
+    let plan = HeaderMapPlan::for_values(4).unwrap();
+    assert_eq!(plan.values(), 4);
+    let fields = [
+        ("x-test", "first"),
+        ("accept", "*/*"),
+        ("x-test", "second"),
+        ("x-test", "third"),
+    ]
+    .iter()
+    .map(|&(name, value)| {
+        Ok((
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        ))
+    });
+    let map = HeaderMap::try_from_plan(plan, fields).unwrap();
+    assert_eq!(map.len(), 4);
+    assert_eq!(map.keys_len(), 2);
+    assert_eq!(
+        map.get_all("x-test")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third"]
+    );
+    assert_eq!(map["accept"], "*/*");
+}
+
+#[test]
+fn try_from_plan_checks_count() {
+    let field = || -> Result<(HeaderName, HeaderValue), HeaderMapPlanError> {
+        Ok((
+            HeaderName::from_static("x-a"),
+            HeaderValue::from_static("1"),
+        ))
+    };
+
+    let too_few = HeaderMap::try_from_plan(HeaderMapPlan::for_values(2).unwrap(), vec![field()]);
+    assert_eq!(too_few.unwrap_err(), HeaderMapPlanError::Count);
+
+    let too_many = HeaderMap::try_from_plan(
+        HeaderMapPlan::for_values(1).unwrap(),
+        vec![field(), field()],
+    );
+    assert_eq!(too_many.unwrap_err(), HeaderMapPlanError::Count);
+
+    let none_planned =
+        HeaderMap::try_from_plan(HeaderMapPlan::for_values(0).unwrap(), vec![field()]);
+    assert_eq!(none_planned.unwrap_err(), HeaderMapPlanError::Count);
+
+    let empty = HeaderMap::try_from_plan(HeaderMapPlan::for_values(0).unwrap(), Vec::new());
+    assert!(empty.unwrap().is_empty());
+}
+
+#[test]
+fn try_from_plan_propagates_field_errors() {
+    let fields = vec![
+        Ok((
+            HeaderName::from_static("x-a"),
+            HeaderValue::from_static("1"),
+        )),
+        Err(HeaderMapPlanError::InvalidField),
+    ];
+    let err = HeaderMap::try_from_plan(HeaderMapPlan::for_values(2).unwrap(), fields).unwrap_err();
+    assert_eq!(err, HeaderMapPlanError::InvalidField);
+}
+
+#[test]
+fn header_map_plan_capacity() {
+    assert_eq!(HeaderMapPlan::for_values(0).unwrap().allocation_bytes(), 0);
+    assert!(HeaderMapPlan::for_values(1).unwrap().allocation_bytes() > 0);
+
+    // Plans accept exactly the capacities `try_with_capacity` accepts.
+    let max = 24_576;
+    assert!(HeaderMap::<HeaderValue>::try_with_capacity(max).is_ok());
+    assert!(HeaderMap::<HeaderValue>::try_with_capacity(max + 1).is_err());
+    assert!(HeaderMapPlan::for_values(max).is_ok());
+    assert_eq!(
+        HeaderMapPlan::for_values(max + 1).unwrap_err(),
+        HeaderMapPlanError::Capacity
+    );
+    assert_eq!(
+        HeaderMapPlan::for_values(usize::MAX).unwrap_err(),
+        HeaderMapPlanError::Capacity
+    );
+}
