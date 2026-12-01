@@ -1201,6 +1201,64 @@ impl HeaderName {
         }
     }
 
+    /// Converts a buffer of lowercase bytes to an HTTP header name.
+    ///
+    /// This validates the input exactly like
+    /// [`from_lowercase`](Self::from_lowercase). When `src` is a `Bytes` and
+    /// the name is not one of the standard headers, the returned name keeps a
+    /// reference to `src` instead of copying it. Other inputs are copied.
+    ///
+    /// This is useful when decoding HTTP/2 or HTTP/3 header blocks into a
+    /// shared buffer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use http::header::*;
+    /// # use bytes::Bytes;
+    /// let src = Bytes::from_static(b"x-custom-header");
+    /// let hdr = HeaderName::from_lowercase_maybe_shared(src.clone()).unwrap();
+    /// assert_eq!(hdr, "x-custom-header");
+    /// assert_eq!(hdr.as_str().as_ptr(), src.as_ptr());
+    ///
+    /// let hdr = HeaderName::from_lowercase_maybe_shared(Bytes::from_static(b"content-length")).unwrap();
+    /// assert_eq!(hdr, CONTENT_LENGTH);
+    ///
+    /// assert!(HeaderName::from_lowercase_maybe_shared(Bytes::from_static(b"X-Custom")).is_err());
+    /// ```
+    pub fn from_lowercase_maybe_shared<T>(src: T) -> Result<HeaderName, InvalidHeaderName>
+    where
+        T: AsRef<[u8]> + 'static,
+    {
+        if_downcast_into!(T, Bytes, src, {
+            return HeaderName::from_lowercase_shared(src);
+        });
+
+        HeaderName::from_lowercase(src.as_ref())
+    }
+
+    fn from_lowercase_shared(src: Bytes) -> Result<HeaderName, InvalidHeaderName> {
+        let mut buf = uninit_u8_array();
+        // Precondition: HEADER_CHARS_H2 is a valid table for parse_hdr()
+        match parse_hdr(&src, &mut buf, &HEADER_CHARS_H2)?.inner {
+            Repr::Standard(std) => Ok(std.into()),
+            Repr::Custom(_) => {
+                for &b in src.iter() {
+                    // HEADER_CHARS_H2 maps all bytes that are not valid single-byte
+                    // UTF-8 to 0 so this check returns an error for invalid UTF-8.
+                    if HEADER_CHARS_H2[b as usize] == 0 {
+                        return Err(InvalidHeaderName::new());
+                    }
+                }
+
+                // Safety: the loop above checks that each byte of src is valid
+                // UTF-8.
+                let val = unsafe { ByteStr::from_utf8_unchecked(src) };
+                Ok(Custom(val).into())
+            }
+        }
+    }
+
     /// Converts a static string to a HTTP header name.
     ///
     /// This function requires the static string to only contain lowercase
@@ -1918,6 +1976,43 @@ mod tests {
         HeaderName::from_lowercase(&[b'A'; 100]).unwrap_err();
         HeaderName::from_lowercase(&[0x1; 100]).unwrap_err();
         HeaderName::from_lowercase(&[0xFF; 100]).unwrap_err();
+    }
+
+    #[test]
+    fn test_from_lowercase_maybe_shared() {
+        // Custom names keep the shared buffer, including names longer than
+        // the scratch buffer.
+        for len in [1, SCRATCH_BUF_SIZE, SCRATCH_BUF_OVERFLOW, 256] {
+            let src = Bytes::from(vec![b'x'; len]);
+            let name = HeaderName::from_lowercase_maybe_shared(src.clone()).unwrap();
+            assert_eq!(name.as_str().as_ptr(), src.as_ptr());
+            assert_eq!(name.clone().as_str().as_ptr(), src.as_ptr());
+            assert_eq!(name, HeaderName::from_lowercase(&src).unwrap());
+        }
+
+        let mut long_invalid = vec![b'a'; SCRATCH_BUF_OVERFLOW];
+        long_invalid[SCRATCH_BUF_SIZE] = b'A';
+        let inputs: [&[u8]; 9] = [
+            b"content-type",
+            b"x-custom",
+            b"Content-Type",
+            b"x-evil\"name",
+            b"bad name",
+            b"bad\xff",
+            b"",
+            &long_invalid,
+            ONE_TOO_LONG,
+        ];
+        for src in inputs {
+            assert_eq!(
+                HeaderName::from_lowercase_maybe_shared(Bytes::copy_from_slice(src)).ok(),
+                HeaderName::from_lowercase(src).ok()
+            );
+            assert_eq!(
+                HeaderName::from_lowercase_maybe_shared(src.to_vec()).ok(),
+                HeaderName::from_lowercase(src).ok()
+            );
+        }
     }
 
     #[test]

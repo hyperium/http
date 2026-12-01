@@ -18,6 +18,8 @@
 use self::extension::{AllocatedExtension, InlineExtension};
 use self::Inner::*;
 
+use bytes::Bytes;
+
 use std::convert::TryFrom;
 use std::error::Error;
 use std::str::FromStr;
@@ -137,6 +139,42 @@ impl Method {
                 }
             }
         }
+    }
+
+    /// Attempt to convert a `Bytes` buffer to an HTTP method.
+    ///
+    /// This works like [`from_bytes`](Self::from_bytes), except that when
+    /// `src` is a `Bytes` holding an extension method too long to be stored
+    /// inline, the method keeps a reference to `src` instead of copying it.
+    /// Other inputs are copied.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use http::Method;
+    /// # use bytes::Bytes;
+    /// let src = Bytes::from_static(b"VERSION-CONTROL-EXTENSION");
+    /// let method = Method::from_maybe_shared(src.clone()).unwrap();
+    /// assert_eq!(method, "VERSION-CONTROL-EXTENSION");
+    /// assert_eq!(method.as_str().as_ptr(), src.as_ptr());
+    ///
+    /// assert_eq!(Method::from_maybe_shared(Bytes::from_static(b"GET")).unwrap(), Method::GET);
+    /// assert!(Method::from_maybe_shared(Bytes::from_static(b"BAD METHOD")).is_err());
+    /// ```
+    pub fn from_maybe_shared<T>(src: T) -> Result<Method, InvalidMethod>
+    where
+        T: AsRef<[u8]> + 'static,
+    {
+        if_downcast_into!(T, Bytes, src, {
+            if src.len() <= InlineExtension::MAX {
+                return Method::from_bytes(&src);
+            }
+
+            let allocated = AllocatedExtension::from_shared(src)?;
+            return Ok(Method(ExtensionAllocated(allocated)));
+        });
+
+        Method::from_bytes(src.as_ref())
     }
 
     fn extension_inline(src: &[u8]) -> Result<Method, InvalidMethod> {
@@ -326,6 +364,7 @@ impl Error for InvalidMethod {}
 
 mod extension {
     use super::InvalidMethod;
+    use bytes::Bytes;
     use std::str;
 
     #[derive(Clone, PartialEq, Eq, Hash)]
@@ -334,7 +373,7 @@ mod extension {
 
     #[derive(Clone, PartialEq, Eq, Hash)]
     // Invariant: self.0 contains valid UTF-8.
-    pub struct AllocatedExtension(Box<[u8]>);
+    pub struct AllocatedExtension(Bytes);
 
     impl InlineExtension {
         // Method::from_bytes() assumes this is at least 7
@@ -366,7 +405,17 @@ mod extension {
 
             // Invariant: data is exactly src.len() long and write_checked
             // ensures that the first src.len() bytes of data are valid UTF-8.
-            Ok(AllocatedExtension(data.into_boxed_slice()))
+            Ok(AllocatedExtension(Bytes::from(data)))
+        }
+
+        pub fn from_shared(src: Bytes) -> Result<AllocatedExtension, InvalidMethod> {
+            if src.iter().any(|&b| METHOD_CHARS[b as usize] == 0) {
+                return Err(InvalidMethod::new());
+            }
+
+            // Invariant: every byte of src is a valid method character, and
+            // all valid method characters are single-byte UTF-8.
+            Ok(AllocatedExtension(src))
         }
 
         pub fn as_str(&self) -> &str {
@@ -501,6 +550,46 @@ mod test {
                 AllocatedExtension::new(&shortest_allocated_method).unwrap()
             ))
         );
+    }
+
+    #[test]
+    fn test_from_maybe_shared() {
+        let long = Bytes::from_static(b"A-VERY-LONG-EXTENSION-METHOD");
+        let method = Method::from_maybe_shared(long.clone()).unwrap();
+        assert_eq!(method.as_str().as_ptr(), long.as_ptr());
+        assert_eq!(method.clone().as_str().as_ptr(), long.as_ptr());
+        assert_eq!(method, Method::from_bytes(&long).unwrap());
+
+        let mut longest_inline = [b'A'; InlineExtension::MAX];
+        let mut shortest_allocated = [b'A'; InlineExtension::MAX + 1];
+        let inputs: [&[u8]; 10] = [
+            b"GET",
+            b"QUERY",
+            b"CONNECT",
+            b"custom",
+            &longest_inline,
+            &shortest_allocated,
+            b"",
+            b"BAD METHOD",
+            b"A-VERY-LONG-EXTENSION\xffMETHOD",
+            b"A-VERY-LONG-EXTENSION METHOD",
+        ];
+        for src in inputs {
+            assert_eq!(
+                Method::from_maybe_shared(Bytes::copy_from_slice(src)).ok(),
+                Method::from_bytes(src).ok()
+            );
+            assert_eq!(
+                Method::from_maybe_shared(src.to_vec()).ok(),
+                Method::from_bytes(src).ok()
+            );
+        }
+
+        longest_inline[0] = b' ';
+        shortest_allocated[0] = b' ';
+        for src in [&longest_inline[..], &shortest_allocated[..]] {
+            assert!(Method::from_maybe_shared(Bytes::copy_from_slice(src)).is_err());
+        }
     }
 
     #[test]
