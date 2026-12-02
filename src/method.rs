@@ -166,6 +166,19 @@ impl Method {
         }
     }
 
+    /// Whether a method is considered "well-known", meaning the method is
+    /// either defined in [RFC 7230] or is PATCH.
+    ///
+    /// Extensions are considered not "well-known".
+    ///
+    /// [RFC 7230]: https://tools.ietf.org/html/rfc7231#section-4.1
+    pub fn is_well_known(&self) -> bool {
+        match self.0 {
+            ExtensionInline(_) | ExtensionAllocated(_) => false,
+            _ => true,
+        }
+    }
+
     /// Return a &str representation of the HTTP method
     #[inline]
     pub fn as_str(&self) -> &str {
@@ -477,6 +490,23 @@ mod test {
         assert!(!Method::POST.is_idempotent());
         assert!(!Method::CONNECT.is_idempotent());
         assert!(!Method::PATCH.is_idempotent());
+    }
+
+    #[test]
+    fn test_is_well_known() {
+        assert!(Method::OPTIONS.is_well_known());
+        assert!(Method::GET.is_well_known());
+        assert!(Method::PUT.is_well_known());
+        assert!(Method::DELETE.is_well_known());
+        assert!(Method::HEAD.is_well_known());
+        assert!(Method::TRACE.is_well_known());
+        assert!(Method::QUERY.is_well_known());
+        assert!(Method::POST.is_well_known());
+        assert!(Method::CONNECT.is_well_known());
+        assert!(Method::PATCH.is_well_known());
+
+        assert!(!Method::from_str("WOW").unwrap().is_well_known());
+        assert!(!Method::from_str("WOW!!").unwrap().is_well_known());
     }
 
     #[test]
