@@ -493,6 +493,23 @@ mod test {
     }
 
     #[test]
+    fn test_is_well_known() {
+        assert!(Method::OPTIONS.is_well_known());
+        assert!(Method::GET.is_well_known());
+        assert!(Method::PUT.is_well_known());
+        assert!(Method::DELETE.is_well_known());
+        assert!(Method::HEAD.is_well_known());
+        assert!(Method::TRACE.is_well_known());
+        assert!(Method::QUERY.is_well_known());
+        assert!(Method::POST.is_well_known());
+        assert!(Method::CONNECT.is_well_known());
+        assert!(Method::PATCH.is_well_known());
+
+        assert!(!Method::from_str("WOW").unwrap().is_well_known());
+        assert!(!Method::from_str("WOW!!").unwrap().is_well_known());
+    }
+
+    #[test]
     fn test_extension_method() {
         assert_eq!(Method::from_str("WOW").unwrap(), "WOW");
         assert_eq!(Method::from_str("wOw!!").unwrap(), "wOw!!");
