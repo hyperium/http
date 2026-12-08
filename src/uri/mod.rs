@@ -1039,6 +1039,15 @@ impl fmt::Display for Uri {
             f.write_str(authority.as_str())?;
         }
 
+        // Fast path for when http path and query are stored together and we can
+        // write them both in one call.
+        if self.query().is_some() {
+            let path_and_query = self.path_and_query.as_str();
+            if path_and_query.as_bytes().first() == Some(&b'/') {
+                return f.write_str(path_and_query);
+            }
+        }
+
         // RFC 9112 3.2.4: the absolute-form of an asterisk-form target has an
         // empty path. Writing the `*` would make it part of the authority.
         if self.authority().is_none() || self.path() != "*" {
