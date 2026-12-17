@@ -1,7 +1,6 @@
 [package]
 name = "http"
 # When releasing to crates.io:
-# - Update html_root_url in lib.rs.
 # - Update CHANGELOG.md.
 # - Create git tag
 version = "1.6.0"
