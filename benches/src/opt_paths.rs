@@ -1,6 +1,6 @@
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use http::header::*;
-use http::{HeaderValue, Uri};
+use http::{HeaderValue, Request, Uri};
 
 static SHORT: &[u8] = b"localhost";
 static LONG: &[u8] = b"Mozilla/5.0 (X11; CrOS x86_64 9592.71.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.80 Safari/537.36";
@@ -52,6 +52,21 @@ fn uri(c: &mut Criterion) {
     });
 }
 
+fn request(c: &mut Criterion) {
+    c.bench_function("request_builder", |b| {
+        b.iter(|| {
+            Request::builder()
+                .method("POST")
+                .uri(black_box(REL))
+                .header(CONTENT_TYPE, "application/json")
+                .header(ACCEPT, "*/*")
+                .header(CONTENT_LENGTH, 42)
+                .body(())
+                .unwrap()
+        })
+    });
+}
+
 fn header_map(c: &mut Criterion) {
     c.bench_function("hm_insert_10_std", |b| {
         b.iter(|| {
@@ -64,5 +79,5 @@ fn header_map(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, header_value, uri, header_map);
+criterion_group!(benches, header_value, uri, header_map, request);
 criterion_main!(benches);

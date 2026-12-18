@@ -768,10 +768,10 @@ impl Builder {
         T: TryInto<Method>,
         <T as TryInto<Method>>::Error: Into<crate::Error>,
     {
-        self.and_then(move |mut head| {
+        self.and_then(move |head| {
             let method = method.try_into().map_err(Into::into)?;
             head.method = method;
-            Ok(head)
+            Ok(())
         })
     }
 
@@ -813,9 +813,9 @@ impl Builder {
         T: TryInto<Uri>,
         <T as TryInto<Uri>>::Error: Into<crate::Error>,
     {
-        self.and_then(move |mut head| {
+        self.and_then(move |head| {
             head.uri = uri.try_into().map_err(Into::into)?;
-            Ok(head)
+            Ok(())
         })
     }
 
@@ -853,9 +853,9 @@ impl Builder {
     ///     .unwrap();
     /// ```
     pub fn version(self, version: Version) -> Builder {
-        self.and_then(move |mut head| {
+        self.and_then(move |head| {
             head.version = version;
-            Ok(head)
+            Ok(())
         })
     }
 
@@ -903,11 +903,11 @@ impl Builder {
         V: TryInto<HeaderValue>,
         <V as TryInto<HeaderValue>>::Error: Into<crate::Error>,
     {
-        self.and_then(move |mut head| {
+        self.and_then(move |head| {
             let name = key.try_into().map_err(Into::into)?;
             let value = value.try_into().map_err(Into::into)?;
             head.headers.try_append(name, value)?;
-            Ok(head)
+            Ok(())
         })
     }
 
@@ -970,9 +970,9 @@ impl Builder {
     where
         T: Clone + Any + Send + Sync + 'static,
     {
-        self.and_then(move |mut head| {
+        self.and_then(move |head| {
             head.extensions.insert(extension);
-            Ok(head)
+            Ok(())
         })
     }
 
@@ -1037,13 +1037,16 @@ impl Builder {
 
     // private
 
-    fn and_then<F>(self, func: F) -> Self
+    fn and_then<F>(mut self, func: F) -> Self
     where
-        F: FnOnce(Parts) -> Result<Parts>,
+        F: FnOnce(&mut Parts) -> Result<()>,
     {
-        Builder {
-            inner: self.inner.and_then(func),
+        if let Ok(head) = &mut self.inner {
+            if let Err(err) = func(head) {
+                self.inner = Err(err);
+            }
         }
+        self
     }
 }
 
