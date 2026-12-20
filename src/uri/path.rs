@@ -409,10 +409,12 @@ struct Scanned {
 }
 
 // Per-byte character classes for the path and query scanners.
+//
+// VALID and HIGH come first so `skip_plain` can check several bytes at once.
 const CLASS_VALID: u8 = 0;
-const CLASS_QUERY: u8 = 1;
-const CLASS_FRAGMENT: u8 = 2;
-const CLASS_HIGH: u8 = 3;
+const CLASS_HIGH: u8 = 1;
+const CLASS_QUERY: u8 = 2;
+const CLASS_FRAGMENT: u8 = 3;
 const CLASS_INVALID: u8 = 4;
 
 const fn build_path_map() -> [u8; 256] {
@@ -464,12 +466,27 @@ const fn build_query_map() -> [u8; 256] {
 const PATH_MAP: [u8; 256] = build_path_map();
 const QUERY_MAP: [u8; 256] = build_query_map();
 
+// Skips valid and high bytes 4 at a time. Returns the remaining bytes, and
+// `high` with CLASS_HIGH set if a high byte was skipped.
+#[inline]
+const fn skip_plain<'a>(mut bytes: &'a [u8], map: &[u8; 256], mut high: u8) -> (&'a [u8], u8) {
+    while let [a, b, c, d, rest @ ..] = bytes {
+        let classes = map[*a as usize] | map[*b as usize] | map[*c as usize] | map[*d as usize];
+
+        if classes > CLASS_HIGH {
+            break;
+        }
+
+        high |= classes;
+        bytes = rest;
+    }
+
+    (bytes, high)
+}
+
 const fn scan_path_and_query(bytes: &[u8]) -> Result<Scanned, ErrorKind> {
-    let mut i = 0;
     let mut query = NONE;
     let mut fragment = None;
-
-    let mut is_maybe_not_utf8 = false;
 
     if bytes.is_empty() {
         return Err(ErrorKind::Empty);
@@ -491,49 +508,56 @@ const fn scan_path_and_query(bytes: &[u8]) -> Result<Scanned, ErrorKind> {
         return Err(ErrorKind::PathDoesNotStartWithSlash);
     }
 
-    while i < bytes.len() {
-        match PATH_MAP[bytes[i] as usize] {
+    // The current position is `bytes.len() - rest.len()`.
+    let (mut rest, mut high) = skip_plain(bytes, &PATH_MAP, CLASS_VALID);
+
+    while let [byte, tail @ ..] = rest {
+        match PATH_MAP[*byte as usize] {
             CLASS_VALID => {}
             CLASS_QUERY => {
                 debug_assert!(query == NONE);
-                query = i as u16;
-                i += 1;
+                query = (bytes.len() - rest.len()) as u16;
+                rest = tail;
                 break;
             }
             CLASS_FRAGMENT => {
-                fragment = Some(i as u16);
+                fragment = Some((bytes.len() - rest.len()) as u16);
                 break;
             }
             CLASS_HIGH => {
-                is_maybe_not_utf8 = true;
+                high = CLASS_HIGH;
             }
             _ => return Err(ErrorKind::InvalidUriChar),
         }
-        i += 1;
+        rest = tail;
     }
 
     // query ...
     if query != NONE {
-        while i < bytes.len() {
-            match QUERY_MAP[bytes[i] as usize] {
+        let skipped = skip_plain(rest, &QUERY_MAP, high);
+        rest = skipped.0;
+        high = skipped.1;
+
+        while let [byte, tail @ ..] = rest {
+            match QUERY_MAP[*byte as usize] {
                 CLASS_VALID => {}
                 CLASS_HIGH => {
-                    is_maybe_not_utf8 = true;
+                    high = CLASS_HIGH;
                 }
                 CLASS_FRAGMENT => {
-                    fragment = Some(i as u16);
+                    fragment = Some((bytes.len() - rest.len()) as u16);
                     break;
                 }
                 _ => return Err(ErrorKind::InvalidUriChar),
             }
-            i += 1;
+            rest = tail;
         }
     }
 
     Ok(Scanned {
         query,
         fragment,
-        is_maybe_not_utf8,
+        is_maybe_not_utf8: high != CLASS_VALID,
     })
 }
 
