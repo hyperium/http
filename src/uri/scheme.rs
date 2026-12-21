@@ -243,6 +243,15 @@ impl Scheme2<usize> {
                     return Err(ErrorKind::SchemeTooLong.into());
                 }
 
+                // RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+                // The first character must be a letter. Without this, an empty
+                // scheme and schemes starting with a digit, "+", "-" or "." are
+                // accepted, so "://example.com/" and "1http://example.com/" parse
+                // as absolute URIs with an authority.
+                if s.is_empty() || !s[0].is_ascii_alphabetic() {
+                    return Err(ErrorKind::InvalidScheme.into());
+                }
+
                 // check that each byte in s is a SCHEME_CHARS which implies
                 // that it is a valid single byte UTF-8 code point.
                 for &b in s {
@@ -299,6 +308,19 @@ impl Scheme2<usize> {
                             return Err(ErrorKind::SchemeTooLong.into());
                         }
 
+                        // RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT /
+                        // "+" / "-" / "." ), so the first character must be a
+                        // letter. An empty scheme, or one starting with a digit
+                        // or punctuation, is not a scheme: treat the input as
+                        // having none rather than as an absolute URI with an
+                        // authority. Otherwise "://host/" and "1http://host/"
+                        // parse as absolute URIs, which consumers that classify
+                        // by scheme or authority will read differently from
+                        // every other parser.
+                        if i == 0 || !s[0].is_ascii_alphabetic() {
+                            break;
+                        }
+
                         // Return scheme
                         return Ok(Scheme2::Other(i));
                     }
@@ -338,6 +360,7 @@ impl From<Scheme2> for Scheme {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::Uri;
 
     #[test]
     fn scheme_eq_to_str() {
@@ -369,6 +392,55 @@ mod test {
 
         // Invalid UTF-8
         Scheme::try_from([0xC0].as_ref()).expect_err("Unexpectedly valid Scheme");
+    }
+
+    #[test]
+    fn scheme_requires_alpha_first_character() {
+        // RFC 3986 section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+        // The first character must be a letter.
+        for s in ["", "1http", "+http", "-http", ".http"] {
+            Scheme::try_from(s).expect_err(&format!("Unexpectedly valid scheme: {:?}", s));
+        }
+    }
+
+    #[test]
+    fn scheme_with_alpha_first_character_still_accepted() {
+        for s in [
+            "http",
+            "https",
+            "h",
+            "h1",
+            "ht+tp",
+            "ht-tp",
+            "ht.tp",
+            "my+funky+scheme",
+        ] {
+            assert_eq!(scheme(s).as_str(), s);
+        }
+    }
+
+    #[test]
+    fn uri_rejects_scheme_without_alpha_first_character() {
+        for s in [
+            "://example.com/p",
+            "1http://example.com/p",
+            "+http://example.com/p",
+        ] {
+            let res: Result<Uri, InvalidUri> = s.parse();
+            assert!(res.is_err(), "Unexpectedly parsed {:?}", s);
+        }
+
+        // Controls: valid absolute URIs and a protocol-relative URI are unchanged.
+        let uri: Uri = "http://example.com/p".parse().unwrap();
+        assert_eq!(uri.scheme_str(), Some("http"));
+        assert_eq!(uri.authority().map(|a| a.as_str()), Some("example.com"));
+
+        // Control: a protocol-relative URI keeps its current meaning, a path
+        // with no scheme and no authority.
+        let uri: Uri = "//example.com/p".parse().unwrap();
+        assert_eq!(uri.scheme_str(), None);
+        assert_eq!(uri.authority(), None);
+        assert_eq!(uri.path(), "//example.com/p");
     }
 
     fn scheme(s: &str) -> Scheme {
