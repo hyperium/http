@@ -517,3 +517,12 @@ fn test_partial_eq_path_with_terminating_questionmark() {
 
     assert_eq!(uri, a);
 }
+
+#[test]
+fn test_eq_str_userinfo_is_case_sensitive() {
+    let uri: Uri = "http://alice:secret@example.com/path".parse().unwrap();
+
+    assert_eq!(uri, "http://alice:secret@EXAMPLE.com/path");
+    assert_ne!(uri, "http://Alice:Secret@example.com/path");
+    assert_ne!("http://Alice:Secret@example.com/path", uri);
+}

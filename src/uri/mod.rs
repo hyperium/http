@@ -952,7 +952,13 @@ impl PartialEq<str> for Uri {
                 return false;
             }
 
-            if !auth.data.as_bytes().eq_ignore_ascii_case(&other[..len]) {
+            // Like `Authority`, compare the userinfo case-sensitively.
+            let split = authority::userinfo_end(auth.as_str());
+            let auth = auth.as_str().as_bytes();
+
+            if auth[..split] != other[..split]
+                || !auth[split..].eq_ignore_ascii_case(&other[split..len])
+            {
                 return false;
             }
 

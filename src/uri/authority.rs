@@ -218,7 +218,7 @@ impl AsRef<str> for Authority {
 // hashing all split the authority at the userinfo delimiter. A valid
 // authority cannot contain an unencoded '@' in its host, so the last '@' is
 // the delimiter.
-fn userinfo_end(s: &str) -> usize {
+pub(super) fn userinfo_end(s: &str) -> usize {
     match s.rfind('@') {
         Some(i) => i + 1,
         None => 0,
