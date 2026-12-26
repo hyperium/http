@@ -31,10 +31,12 @@
 //!
 //! [*See also the `HeaderMap` type.*](HeaderMap)
 
+#[cfg(feature = "std")]
 mod map;
 mod name;
 mod value;
 
+#[cfg(feature = "std")]
 pub use self::map::{
     AsHeaderName, Drain, Entry, GetAll, HeaderMap, IntoHeaderName, IntoIter, Iter, IterMut, Keys,
     MaxSizeReached, OccupiedEntry, VacantEntry, ValueDrain, ValueIter, ValueIterMut, Values,
