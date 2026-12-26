@@ -1,12 +1,14 @@
 use bytes::Bytes;
 
-use std::convert::TryFrom;
-use std::error::Error;
-use std::hash::{Hash, Hasher};
-use std::str::FromStr;
-use std::{cmp, fmt, str};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::convert::TryFrom;
+use core::hash::{Hash, Hasher};
+use core::str::FromStr;
+use core::{cmp, fmt, str};
 
 use crate::header::name::HeaderName;
+use crate::StdError as Error;
 
 /// Represents an HTTP header field value.
 ///
@@ -210,7 +212,7 @@ impl HeaderValue {
     }
 
     fn from_shared(src: Bytes) -> Result<HeaderValue, InvalidHeaderValue> {
-        HeaderValue::try_from_generic(src, std::convert::identity, is_valid_ascii_or_opaque_byte)
+        HeaderValue::try_from_generic(src, core::convert::identity, is_valid_ascii_or_opaque_byte)
     }
 
     fn try_from_generic<T: AsRef<[u8]>, F: FnOnce(T) -> Bytes, V: Fn(u8) -> bool>(
