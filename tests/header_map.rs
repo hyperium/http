@@ -838,12 +838,9 @@ fn into_iter_drop_panic_after_yielding_extra_value_double_drops() {
 
     let mut iter = map.into_iter();
 
-    // HeaderMap::IntoIter yields extra values with ptr::read from
-    // self.extra_values and relies on Drop setting self.extra_values.len() to
-    // zero after the iterator has been fully consumed. If a later value's Drop
-    // panics while IntoIter::drop is draining the iterator, that set_len(0) is
-    // skipped. The Vec then drops already-yielded extra value slots again. The
-    // safe sequence below therefore double-frees byte 2 under Miri.
+    // Drop the first bucket and its extra value before dropping the iterator.
+    // If the next bucket panics during cleanup, unwinding must not drop the
+    // already-yielded extra value again. Miri catches the resulting double free.
     drop(iter.next().unwrap());
     drop(iter.next().unwrap());
 

@@ -19,7 +19,7 @@ A set of types for representing HTTP requests and responses.
 keywords = ["http"]
 categories = ["web-programming"]
 edition = "2021"
-rust-version = "1.57.0"
+rust-version = "1.60.0"
 
 [workspace]
 members = [
