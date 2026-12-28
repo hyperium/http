@@ -149,7 +149,6 @@ pub struct IterMut<'a, T> {
 /// An owning iterator over the entries of a `HeaderMap`.
 ///
 /// This struct is created by the `into_iter` method on `HeaderMap`.
-#[derive(Debug)]
 pub struct IntoIter<T> {
     // If None, pull from `entries`
     next: Option<usize>,
@@ -3311,6 +3310,14 @@ unsafe impl<'a, T: Sync> Sync for ValueIterMut<'a, T> {}
 unsafe impl<'a, T: Send> Send for ValueIterMut<'a, T> {}
 
 // ===== impl IntoIter =====
+
+impl<T: fmt::Debug> fmt::Debug for IntoIter<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `next` moves values out of `extra_values` without removing their slots.
+        // Formatting the vector would read those moved-out values.
+        f.debug_struct("IntoIter").finish_non_exhaustive()
+    }
+}
 
 impl<T> Iterator for IntoIter<T> {
     type Item = (Option<HeaderName>, T);
