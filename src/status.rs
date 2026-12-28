@@ -200,6 +200,12 @@ impl StatusCode {
     pub fn is_server_error(&self) -> bool {
         (500..600).contains(&self.0.get())
     }
+
+    /// Check if status is within 600-999.
+    #[inline]
+    pub fn is_invalid(&self) -> bool {
+        (600..1000).contains(&self.0.get())
+    }
 }
 
 impl fmt::Debug for StatusCode {
