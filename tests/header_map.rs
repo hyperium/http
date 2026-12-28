@@ -786,6 +786,22 @@ fn ensure_miri_valueitermut_not_violated() {
 }
 
 #[test]
+fn into_iter_debug_skips_consumed_extra_values() {
+    let mut map = HeaderMap::<String>::default();
+    map.append("x-mas", String::from("first"));
+    map.append("x-mas", String::from("consumed"));
+    map.append("x-mas", String::from("last"));
+
+    let mut iter = map.into_iter();
+    drop(iter.next().unwrap());
+    let second = iter.next().unwrap();
+    assert!(!format!("{:?}", iter).contains("consumed"));
+    drop(second);
+    assert!(!format!("{:?}", iter).contains("consumed"));
+    assert_eq!(iter.next(), Some((None, String::from("last"))));
+}
+
+#[test]
 fn into_iter_drop_panic_after_yielding_extra_value_double_drops() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
