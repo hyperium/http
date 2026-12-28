@@ -1,12 +1,13 @@
-use std::error;
-use std::fmt;
-use std::result;
+use core::fmt;
+use core::result;
 
 use crate::header;
+#[cfg(feature = "std")]
 use crate::header::MaxSizeReached;
 use crate::method;
 use crate::status;
 use crate::uri;
+use crate::StdError;
 
 /// A generic "error" for HTTP connections
 ///
@@ -28,6 +29,7 @@ enum ErrorKind {
     UriParts(uri::InvalidUriParts),
     HeaderName(header::InvalidHeaderName),
     HeaderValue(header::InvalidHeaderValue),
+    #[cfg(feature = "std")]
     MaxSizeReached(MaxSizeReached),
 }
 
@@ -55,12 +57,12 @@ impl Error {
     }
 
     /// Return true if the underlying error has the same type as T.
-    pub fn is<T: error::Error + 'static>(&self) -> bool {
+    pub fn is<T: StdError + 'static>(&self) -> bool {
         self.get_ref().is::<T>()
     }
 
     /// Return a reference to the lower level, inner error.
-    pub fn get_ref(&self) -> &(dyn error::Error + 'static) {
+    pub fn get_ref(&self) -> &(dyn StdError + 'static) {
         use self::ErrorKind::*;
 
         match self.inner {
@@ -70,19 +72,21 @@ impl Error {
             UriParts(ref e) => e,
             HeaderName(ref e) => e,
             HeaderValue(ref e) => e,
+            #[cfg(feature = "std")]
             MaxSizeReached(ref e) => e,
         }
     }
 }
 
-impl error::Error for Error {
+impl StdError for Error {
     // Return any available cause from the inner error. Note the inner error is
     // not itself the cause.
-    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
         self.get_ref().source()
     }
 }
 
+#[cfg(feature = "std")]
 impl From<MaxSizeReached> for Error {
     fn from(err: MaxSizeReached) -> Error {
         Error {
@@ -139,8 +143,8 @@ impl From<header::InvalidHeaderValue> for Error {
     }
 }
 
-impl From<std::convert::Infallible> for Error {
-    fn from(err: std::convert::Infallible) -> Error {
+impl From<core::convert::Infallible> for Error {
+    fn from(err: core::convert::Infallible) -> Error {
         match err {}
     }
 }

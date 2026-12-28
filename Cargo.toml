@@ -32,10 +32,11 @@ exclude = [
 
 [features]
 default = ["std"]
-std = []
+std = ["alloc", "bytes/std"]
+alloc = []
 
 [dependencies]
-bytes = "1"
+bytes = { version = "1", default-features = false }
 itoa = "1"
 
 [dev-dependencies]

@@ -154,10 +154,12 @@
 //! ```
 
 #![deny(warnings, missing_docs, missing_debug_implementations)]
+#![cfg_attr(not(feature = "std"), no_std)]
 
-//#![cfg_attr(not(feature = "std"), no_std)]
-#[cfg(not(feature = "std"))]
-compile_error!("`std` feature currently required, support for `no_std` may be added later");
+#[cfg(not(feature = "alloc"))]
+compile_error!("`alloc` feature currently required, support for no-alloc may be added later");
+
+extern crate alloc;
 
 #[cfg(test)]
 #[macro_use]
@@ -171,7 +173,9 @@ mod convert;
 
 pub mod header;
 pub mod method;
+#[cfg(feature = "std")]
 pub mod request;
+#[cfg(feature = "std")]
 pub mod response;
 pub mod status;
 pub mod uri;
@@ -179,14 +183,26 @@ pub mod version;
 
 mod byte_str;
 mod error;
+#[cfg(feature = "std")]
 mod extensions;
 
+#[cfg(not(feature = "std"))]
+use core::error::Error as StdError;
+#[cfg(feature = "std")]
+use std::error::Error as StdError;
+
 pub use crate::error::{Error, Result};
+#[cfg(feature = "std")]
 pub use crate::extensions::Extensions;
+#[cfg(feature = "std")]
 #[doc(no_inline)]
-pub use crate::header::{HeaderMap, HeaderName, HeaderValue};
+pub use crate::header::HeaderMap;
+#[doc(no_inline)]
+pub use crate::header::{HeaderName, HeaderValue};
 pub use crate::method::Method;
+#[cfg(feature = "std")]
 pub use crate::request::Request;
+#[cfg(feature = "std")]
 pub use crate::response::Response;
 pub use crate::status::StatusCode;
 pub use crate::uri::Uri;
