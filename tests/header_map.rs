@@ -50,6 +50,35 @@ fn with_capacity_max() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "inserting thousands of headers is too slow under Miri")]
+fn replace_existing_header_below_max_capacity() {
+    // This sequence triggered a collision warning on the last insertion,
+    // causing the next write to try to grow past the maximum table size.
+    let mut x = 7u64.wrapping_mul(0x9e3779b97f4a7c15) ^ 0x123456789abcdef0;
+    let mut map = HeaderMap::new();
+    let mut first = None;
+    let value = HeaderValue::from_static("v");
+    for _ in 0..24_339 {
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        let r = x.wrapping_mul(0x2545f4914f6cdd1d);
+        let name = HeaderName::from_bytes(format!("x-{:016x}", r).as_bytes()).unwrap();
+        first.get_or_insert_with(|| name.clone());
+        map.try_insert(name, value.clone()).unwrap();
+    }
+
+    assert_eq!(map.keys_len(), 24_339);
+    assert_eq!(map.capacity(), 24_576);
+    let key = first.unwrap();
+    let old = map
+        .try_insert(&key, HeaderValue::from_static("new"))
+        .unwrap();
+    assert_eq!(old, Some(value));
+    assert_eq!(map[&key], "new");
+}
+
+#[test]
 #[should_panic]
 fn with_capacity_overflow() {
     HeaderMap::<u32>::with_capacity(24_577);
