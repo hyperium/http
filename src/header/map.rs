@@ -1903,7 +1903,7 @@ impl<T> HeaderMap<T> {
             // Overflow is not a concern here: entries.len() is bounded by
             // MAX_SIZE (2^15) and LOAD_FACTOR_THRESHOLD is 5, so the product
             // fits comfortably within a usize.
-            if self.entries.len() * LOAD_FACTOR_THRESHOLD >= self.indices.len() {
+            if self.indices.len() < MAX_SIZE && len * LOAD_FACTOR_THRESHOLD >= self.indices.len() {
                 // Transition back to green danger level
                 self.cold_mut().danger.set_green();
 
@@ -1912,6 +1912,9 @@ impl<T> HeaderMap<T> {
 
                 // Grow the capacity
                 self.try_grow(new_cap)?;
+            } else if len == self.capacity() {
+                // Rehashing cannot make room for another entry.
+                return Err(MaxSizeReached::new());
             } else {
                 self.cold_mut().danger.set_red();
 
@@ -4246,4 +4249,25 @@ fn test_headermap_adaptive_hashing() {
     for b in &map.entries {
         assert_eq!(b.hash, hash_elem_using(map.danger(), &b.key));
     }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "filling the largest table is too slow under Miri")]
+fn adaptive_hashing_at_max_capacity() {
+    let capacity = usable_capacity(MAX_SIZE);
+    let mut map = HeaderMap::<usize>::with_capacity(capacity);
+    for i in 0..capacity {
+        let name = HeaderName::from_bytes(format!("x-{}", i).as_bytes()).unwrap();
+        map.try_insert(name, i).unwrap();
+    }
+
+    // Simulate a collision warning independently of the hash function.
+    map.cold_mut().danger.set_yellow();
+    assert!(map.try_insert("extra", 0).is_err());
+
+    assert_eq!(map.remove("x-1"), Some(1));
+    assert_eq!(map.try_insert("x-0", 1).unwrap(), Some(0));
+    assert!(matches!(map.danger(), Danger::Red(_)));
+    assert_eq!(map.insert("extra", 0), None);
+    assert_eq!(map.keys_len(), capacity);
 }
