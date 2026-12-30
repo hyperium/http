@@ -546,8 +546,10 @@ const fn validate_authority_bytes(s: &[u8]) -> Result<usize, AuthorityError> {
             }
             colon_cnt += 1;
         } else if ch == b'[' {
-            if has_percent || start_bracket {
-                // Something other than the userinfo has a `%`, so reject it.
+            let at_host_start = i == 0 || (at_sign_pos < i && i == at_sign_pos + 1);
+            if has_percent || start_bracket || !at_host_start {
+                // Brackets may only start the host (at index 0 or immediately
+                // after `@`), and never after a `%` outside userinfo.
                 return Err(AuthorityError::InvalidBracketUsage);
             }
             start_bracket = true;
@@ -555,12 +557,25 @@ const fn validate_authority_bytes(s: &[u8]) -> Result<usize, AuthorityError> {
             if !start_bracket || end_bracket {
                 return Err(AuthorityError::InvalidBracketUsage);
             }
+            // An IP-literal may only be followed by a port delimiter or the end of the authority.
+            if i + 1 < s.len() {
+                let next = s[i + 1];
+                match AUTHORITY_MAP[next as usize] {
+                    b':' | b'/' | b'?' | b'#' => {}
+                    0 if next != b'%' => return Err(AuthorityError::InvalidUriChar),
+                    _ => return Err(AuthorityError::InvalidBracketUsage),
+                }
+            }
             end_bracket = true;
 
             // Those were part of an IPv6 hostname, so forget them...
             colon_cnt = 0;
             has_percent = false;
         } else if ch == b'@' {
+            if start_bracket {
+                // Square brackets may only enclose an IP-literal host and are not permitted in userinfo.
+                return Err(AuthorityError::InvalidBracketUsage);
+            }
             at_sign_pos = i;
 
             // Those weren't a port colon, but part of the
@@ -774,5 +789,73 @@ mod tests {
     fn from_static_rejects_trailing_fragment() {
         assert!("example.com#frag".parse::<Authority>().is_err());
         Authority::from_static("example.com#frag");
+    }
+
+    #[test]
+    fn rejects_trailing_chars_after_closing_bracket() {
+        for input in [
+            b"[::1]example.com".as_ref(),
+            b"[::1]example.com:80",
+            b"user@[::1]example.com",
+            b"[::1]@example.com",
+            b"[::1][::2]",
+            b"[::1]]",
+        ] {
+            let err = Authority::parse_non_empty(input).unwrap_err();
+            assert_eq!(err.0, ErrorKind::InvalidAuthority, "input: {:?}", input);
+        }
+
+        assert!("http://[::1]example.com/".parse::<crate::Uri>().is_err());
+        assert!("[::1]example.com".parse::<Authority>().is_err());
+
+        let err = Authority::parse_non_empty(b"[::1]\0").unwrap_err();
+        assert_eq!(err.0, ErrorKind::InvalidUriChar);
+
+        assert_eq!(Authority::parse_non_empty(b"[::1]").unwrap(), 5);
+        assert_eq!(Authority::parse_non_empty(b"[::1]:8080").unwrap(), 10);
+        assert_eq!(Authority::parse_non_empty(b"[::1]/path").unwrap(), 5);
+        assert_eq!(Authority::parse_non_empty(b"[::1]?q=1").unwrap(), 5);
+        assert_eq!(Authority::parse_non_empty(b"[::1]#frag").unwrap(), 5);
+        assert_eq!(Authority::parse_non_empty(b"user@[::1]:8080").unwrap(), 15);
+    }
+
+    #[test]
+    #[should_panic(expected = "static str is not valid authority")]
+    fn from_static_rejects_trailing_chars_after_closing_bracket() {
+        Authority::from_static("[::1]example.com");
+    }
+
+    #[test]
+    fn rejects_leading_chars_before_opening_bracket() {
+        for input in [
+            b"foo[::1]".as_ref(),
+            b"user@foo[::1]",
+            b"foo:bar[::1]",
+            b"user:pass@foo[::1]:80",
+        ] {
+            let err = Authority::parse_non_empty(input).unwrap_err();
+            assert_eq!(err.0, ErrorKind::InvalidAuthority, "input: {:?}", input);
+        }
+
+        assert!("http://foo[::1]/".parse::<crate::Uri>().is_err());
+        assert!("foo[::1]".parse::<Authority>().is_err());
+
+        assert_eq!(Authority::parse_non_empty(b"@[::1]").unwrap(), 6);
+        assert_eq!(Authority::parse_non_empty(b"user:pass@[::1]:80").unwrap(), 18);
+    }
+
+    #[test]
+    fn rejects_brackets_in_userinfo() {
+        for input in [
+            b"[::1]:80@example.com".as_ref(),
+            b"[::1@example.com]",
+            b"[user:pass]@example.com",
+        ] {
+            let err = Authority::parse_non_empty(input).unwrap_err();
+            assert_eq!(err.0, ErrorKind::InvalidAuthority, "input: {:?}", input);
+        }
+
+        assert!("http://[::1]:80@example.com/".parse::<crate::Uri>().is_err());
+        assert!("http://[::1@example.com]/".parse::<crate::Uri>().is_err());
     }
 }
