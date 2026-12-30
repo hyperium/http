@@ -4,6 +4,7 @@ use std::convert::TryFrom;
 use std::hash::{BuildHasher, Hash, Hasher};
 use std::iter::{FromIterator, FusedIterator};
 use std::marker::PhantomData;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::{fmt, mem, ops, ptr, vec};
 
 use crate::Error;
@@ -149,11 +150,13 @@ pub struct IterMut<'a, T> {
 /// An owning iterator over the entries of a `HeaderMap`.
 ///
 /// This struct is created by the `into_iter` method on `HeaderMap`.
+#[derive(Debug)]
 pub struct IntoIter<T> {
     // If None, pull from `entries`
     next: Option<usize>,
     entries: vec::IntoIter<Bucket<T>>,
-    extra_values: Vec<ExtraValue<T>>,
+    // Only slots still reachable from `next` or `entries` are initialized.
+    extra_values: Vec<MaybeUninit<ExtraValue<T>>>,
 }
 
 /// An iterator over `HeaderMap` keys.
@@ -2199,7 +2202,10 @@ impl<T> IntoIterator for HeaderMap<T> {
         IntoIter {
             next: None,
             entries: self.entries.into_iter(),
-            extra_values: self.cold.map(|cold| cold.extra_values).unwrap_or_default(),
+            extra_values: self
+                .cold
+                .map(|cold| into_uninit(cold.extra_values))
+                .unwrap_or_default(),
         }
     }
 }
@@ -3314,12 +3320,12 @@ unsafe impl<'a, T: Send> Send for ValueIterMut<'a, T> {}
 
 // ===== impl IntoIter =====
 
-impl<T: fmt::Debug> fmt::Debug for IntoIter<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `next` moves values out of `extra_values` without removing their slots.
-        // Formatting the vector would read those moved-out values.
-        f.debug_struct("IntoIter").finish_non_exhaustive()
-    }
+fn into_uninit<T>(values: Vec<T>) -> Vec<MaybeUninit<T>> {
+    let mut values = ManuallyDrop::new(values);
+    // SAFETY: MaybeUninit<T> has the same size and alignment as T and accepts
+    // every T. ManuallyDrop transfers sole ownership of the allocation to the
+    // new vector, preserving its length and capacity.
+    unsafe { Vec::from_raw_parts(values.as_mut_ptr().cast(), values.len(), values.capacity()) }
 }
 
 impl<T> Iterator for IntoIter<T> {
@@ -3327,14 +3333,16 @@ impl<T> Iterator for IntoIter<T> {
 
     fn next(&mut self) -> Option<Self::Item> {
         if let Some(next) = self.next {
-            self.next = match self.extra_values[next].next {
+            // SAFETY: Each bucket starts a disjoint chain of extra values.
+            // We visit each bucket once and advance past each node before
+            // returning, so this slot has not yet been moved out.
+            let extra = unsafe { self.extra_values[next].assume_init_read() };
+            self.next = match extra.next {
                 Link::Entry(_) => None,
                 Link::Extra(v) => Some(v),
             };
 
-            let value = unsafe { ptr::read(&self.extra_values[next].value) };
-
-            return Some((None, value));
+            return Some((None, extra.value));
         }
 
         if let Some(bucket) = self.entries.next() {
@@ -3361,20 +3369,8 @@ impl<T> FusedIterator for IntoIter<T> {}
 
 impl<T> Drop for IntoIter<T> {
     fn drop(&mut self) {
-        struct Guard<'a, T>(&'a mut IntoIter<T>);
-
-        impl<'a, T> Drop for Guard<'a, T> {
-            fn drop(&mut self) {
-                unsafe {
-                    self.0.extra_values.set_len(0);
-                }
-            }
-        }
-
-        let guard = Guard(self);
-
-        // Ensure the iterator is consumed
-        for _ in guard.0.by_ref() {}
+        // MaybeUninit leaves dropping the remaining extra values to us.
+        for _ in self.by_ref() {}
     }
 }
 

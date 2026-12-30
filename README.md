@@ -63,7 +63,7 @@ fn main() {
 ## Supported Rust Versions
 
 This project follows the [hyper's MSRV _policy_][msrv], though it can be lower,
-and is currently set to `1.57`.
+and is currently set to `1.60`.
 
 [msrv]: https://hyper.rs/contrib/msrv/
 
