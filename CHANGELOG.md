@@ -1,3 +1,7 @@
+# Unreleased
+
+- Fix `Scheme` and `Uri` parsing to reject a scheme that is empty or does not start with an ASCII letter, as required by RFC 3986 section 3.1.
+
 # 1.6.0 (December 1, 2026)
 
 - Add `HeaderMap::retain()` to keep header values that match a predicate.
