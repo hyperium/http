@@ -216,7 +216,7 @@ const SCHEME_CHARS: [u8; 256] = [
      b'Z',     0,     0,     0,     0,     0,     0,  b'a',  b'b',  b'c', //  9x
      b'd',  b'e',  b'f',  b'g',  b'h',  b'i',  b'j',  b'k',  b'l',  b'm', // 10x
      b'n',  b'o',  b'p',  b'q',  b'r',  b's',  b't',  b'u',  b'v',  b'w', // 11x
-     b'x',  b'y',  b'z',     0,     0,     0,  b'~',     0,     0,     0, // 12x
+     b'x',  b'y',  b'z',     0,     0,     0,     0,     0,     0,     0, // 12x
         0,     0,     0,     0,     0,     0,     0,     0,     0,     0, // 13x
         0,     0,     0,     0,     0,     0,     0,     0,     0,     0, // 14x
         0,     0,     0,     0,     0,     0,     0,     0,     0,     0, // 15x
@@ -366,6 +366,12 @@ mod test {
     #[test]
     fn invalid_scheme_is_error() {
         Scheme::try_from("my_funky_scheme").expect_err("Unexpectedly valid Scheme");
+        Scheme::try_from("ht~tp").expect_err("Unexpectedly valid Scheme with '~'");
+        Scheme::try_from("~http").expect_err("Unexpectedly valid Scheme starting with '~'");
+        assert!(
+            "ht~tp://example.com".parse::<crate::Uri>().is_err(),
+            "URI with '~' in scheme should be rejected"
+        );
 
         // Invalid UTF-8
         Scheme::try_from([0xC0].as_ref()).expect_err("Unexpectedly valid Scheme");
