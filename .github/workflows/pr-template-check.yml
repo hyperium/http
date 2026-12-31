@@ -1,0 +1,15 @@
+name: PR Template Verification
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  verify-template:
+    permissions:
+      pull-requests: write
+    uses: hyperium/.github/.github/workflows/pr-template-check.yml@master
+    with:
+      comment-on-open: true
