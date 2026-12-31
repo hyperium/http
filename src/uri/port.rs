@@ -35,9 +35,13 @@ where
     ///
     /// The supplied `str` must be a valid u16.
     pub(crate) fn from_str(bytes: T) -> Result<Self, InvalidUri> {
-        bytes
-            .as_ref()
-            .parse::<u16>()
+        let s = bytes.as_ref();
+        // RFC 3986 Section 3.2.3: port = *DIGIT. Rust's `u16::from_str` accepts
+        // a leading `+`, which is not a valid port character.
+        if s.starts_with('+') {
+            return Err(ErrorKind::InvalidPort.into());
+        }
+        s.parse::<u16>()
             .map(|port| Port { port, repr: bytes })
             .map_err(|_| ErrorKind::InvalidPort.into())
     }
@@ -147,5 +151,20 @@ mod tests {
     fn u16_from_port() {
         let port = Port::from_str("8080").unwrap();
         assert_eq!(8080, u16::from(port));
+    }
+
+    #[test]
+    fn rejects_leading_plus_sign() {
+        assert!(Port::from_str("+80").is_err());
+        assert!(Port::from_str("+0").is_err());
+        assert!(Port::from_str("+65535").is_err());
+
+        let authority: crate::uri::Authority = "example.com:+80".parse().unwrap();
+        assert!(authority.port().is_none());
+        assert!(authority.port_u16().is_none());
+
+        let uri: crate::Uri = "http://example.com:+80/".parse().unwrap();
+        assert!(uri.port().is_none());
+        assert!(uri.port_u16().is_none());
     }
 }
